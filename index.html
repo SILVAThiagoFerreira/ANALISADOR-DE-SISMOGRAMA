@@ -42,18 +42,24 @@
 
           <button class="secondary-button" type="button" id="loadSampleBtn">Carregar exemplo</button>
 
-          <details class="disclosure drb-settings">
-            <summary>Histórico DRB opcional</summary>
-          <label class="dropzone drb-dropzone dropzone--compact" for="drbFile" id="drbDropzone">
-            <input type="file" id="drbFile" accept=".txt,text/plain" />
-            <span class="drop-icon">TXT</span>
+          <details class="disclosure bmo-settings">
+            <summary>Histórico BMO opcional</summary>
+          <label class="dropzone bmo-dropzone dropzone--compact" for="bmoFile" id="bmoDropzone">
+            <input type="file" id="bmoFile" accept=".brex,.brx,.xml,text/xml,application/xml" />
+            <span class="drop-icon">BMO</span>
             <span class="drop-copy">
-              <strong>Adicionar histórico DRB</strong>
-              <small>Selecione ou arraste o arquivo TXT</small>
+              <strong>Adicionar histórico BMO</strong>
+              <small>Selecione ou arraste o arquivo .brex (ou .brx)</small>
             </span>
           </label>
 
-          <button class="ghost-button source-clear" type="button" id="clearHistoryBtn" hidden>Limpar DRB</button>
+          <label class="field bmo-timezone">
+            <span>Fuso do brex</span>
+            <select id="bmoTimezone" aria-describedby="bmoTimezoneHint"></select>
+            <small id="bmoTimezoneHint">Horário do brex menos este fuso = horário local. Padrão +3 h.</small>
+          </label>
+
+          <button class="ghost-button source-clear" type="button" id="clearHistoryBtn" hidden>Limpar BMO</button>
           </details>
         </section>
 
@@ -288,6 +294,7 @@
   <div class="toast" id="toast" aria-live="polite"></div>
   <script src="assets/vendor/html2canvas.min.js"></script>
   <script src="assets/vendor/jspdf.umd.min.js"></script>
-  <script src="assets/app.js?v=20261118-clean2"></script>
+  <script src="assets/bmo.js?v=20261127-bmo1"></script>
+  <script src="assets/app.js?v=20261127-bmo1"></script>
 </body>
 </html>

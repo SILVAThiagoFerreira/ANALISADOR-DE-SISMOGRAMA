@@ -60,6 +60,28 @@ O PDF é organizado em três páginas objetivas:
 - gráficos normativos e leituras utilizadas na decisão;
 - anexo técnico com os quatro waveforms do registro.
 
+## Histórico BMO (.brex)
+
+Em **Histórico BMO opcional** é possível carregar o arquivo `.brex` (XML do
+relatório de disparo BMO; também aceita `.brx`).
+
+- Somente os eventos do **dia de hoje** são usados.
+- **Fuso do brex** (padrão `+3 h`): horário local = horário do brex − fuso.
+  Exemplo: disparo às 15:22 no brex com +3 h aparece às 12:22 no registro local.
+  A opção pode ser alterada no próprio painel; o gráfico é atualizado na hora.
+- Cada evento aparece nos gráficos de waveform como **marcação de referência**:
+  faixa cinza hachurada, bordas pontilhadas e etiqueta `BMO <id>` (id do blast).
+  É diferente dos intervalos do usuário (faixa colorida), serve apenas para
+  balizar e não entra em estatísticas, na lista de intervalos nem no resumo.
+  As marcações aparecem também nos waveforms do anexo do PDF.
+- O histórico em TXT (DRB) não é mais aceito.
+
+Testes do módulo BMO:
+
+```bash
+node --test tests/bmo.test.js
+```
+
 ## Hospedagem no GitHub Pages
 
 1. Crie um repositório no GitHub.

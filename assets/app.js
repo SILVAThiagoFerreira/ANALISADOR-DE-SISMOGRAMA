@@ -2,8 +2,9 @@ const els = {
   fileInput: document.getElementById('csvFile'),
   dropzone: document.getElementById('dropzone'),
   loadSampleBtn: document.getElementById('loadSampleBtn'),
-  drbFile: document.getElementById('drbFile'),
-  drbDropzone: document.getElementById('drbDropzone'),
+  bmoFile: document.getElementById('bmoFile'),
+  bmoDropzone: document.getElementById('bmoDropzone'),
+  bmoTimezone: document.getElementById('bmoTimezone'),
   clearHistoryBtn: document.getElementById('clearHistoryBtn'),
   statusPill: document.getElementById('statusPill'),
   metadataList: document.getElementById('metadataList'),
@@ -85,11 +86,6 @@ const intervalPalette = [
   '#475569'
 ];
 
-const FIRE_WINDOW = {
-  pre: 2,
-  post: 6
-};
-
 const WAVEFORM_MARGIN = { left: 66, right: 18, top: 46, bottom: 42 };
 const WAVEFORM_ZOOM_STEP = 0.82;
 const WAVEFORM_MIN_SPAN_SECONDS = 1 / 1024;
@@ -125,7 +121,8 @@ const state = {
   fileName: null,
   metadata: {},
   data: null,
-  fireHistory: null,
+  bmoHistory: null,
+  bmoMarkers: [],
   intervals: [],
   activeStats: null,
   activeLabel: 'Registro completo',
@@ -382,100 +379,6 @@ function parseSismogramCSV(text, fileName = 'sismograma.csv') {
   };
 }
 
-function parseDrbHistory(text, fileName = 'HISTO-DRB.txt') {
-  const normalized = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-  const lines = normalized.split('\n');
-  const entries = [];
-  const headerRegex = /^\[(?<tag>[^\]]+)\](?<date>\d{4}[\/-]\d{2}[\/-]\d{2})-(?<time>\d{2}:\d{2}:\d{2})(?:;.*)?$/;
-
-  const readPlanMetadata = (startIndex) => {
-    const meta = {};
-    for (let i = startIndex; i < Math.min(lines.length, startIndex + 8); i++) {
-      const line = lines[i].trim();
-      if (!line || line === '-' || line.startsWith('[')) break;
-      if (!/^PU\d+/i.test(line)) continue;
-
-      const parts = line.split(';').map(part => part.trim());
-      meta.plan = parts[0] || meta.plan;
-
-      const thirdField = parts[3] || '';
-      const tailField = parts.slice(4).find(part => /^PP[A-Z0-9_]+/i.test(part)) || '';
-      const fallbackName = parts.slice(1).find(part => /^[A-Z][A-Z0-9_ ]+$/i.test(part)) || '';
-
-      if (!meta.fireName) {
-        if (/^[A-Z][A-Z0-9_ ]+$/i.test(thirdField) && !/^\d/.test(thirdField)) {
-          meta.fireName = thirdField;
-        } else if (tailField) {
-          meta.fireName = tailField.split(/\s+/)[0].trim();
-        } else if (fallbackName) {
-          meta.fireName = fallbackName;
-        }
-      }
-
-      if (!meta.plan && parts[0]) meta.plan = parts[0];
-    }
-    return meta;
-  };
-
-  let currentDate = null;
-  let lastPlan = null;
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i].trim();
-    if (!line || line === '-') continue;
-
-    const header = line.match(headerRegex);
-    if (header) {
-      currentDate = header.groups.date;
-      const tag = header.groups.tag;
-      const time = header.groups.time;
-
-      if (tag === 'BlastingPlan') {
-        lastPlan = {
-          date: currentDate,
-          time,
-          ...readPlanMetadata(i + 1)
-        };
-      }
-
-      if (tag === 'Fire' || tag === 'FireButtonPressed') {
-        const timestamp = parseDateTimeString(`${currentDate} ${time}`);
-        if (!timestamp) continue;
-
-        const effectiveTime = tag === 'Fire' ? time : null;
-        const pressedTime = tag === 'FireButtonPressed'
-          ? (lines[i].match(/-(\d{2}:\d{2}:\d{2})/)?.[1] || time)
-          : null;
-        const plan = lastPlan?.plan || null;
-        const fireName = lastPlan?.fireName || null;
-        const observation = lastPlan?.observation || null;
-        const displayName = fireName || plan || `Disparo ${entries.length + 1}`;
-
-        entries.push({
-          type: tag,
-          timestamp,
-          effectiveTime,
-          pressedTime,
-          name: displayName,
-          fireName,
-          plan,
-          observation,
-          raw: line
-        });
-
-        if (tag === 'Fire') {
-          lastPlan = null;
-        }
-      }
-    }
-  }
-
-  return {
-    fileName,
-    entries
-  };
-}
-
 function fmt(value, digits = 3) {
   if (!Number.isFinite(value)) return '--';
   return value.toLocaleString('pt-BR', { minimumFractionDigits: digits, maximumFractionDigits: digits });
@@ -499,62 +402,38 @@ function getIntervalColor(index) {
   return `hsl(${hue.toFixed(1)} 68% 42%)`;
 }
 
-function getFireWindowSeconds() {
-  return FIRE_WINDOW.pre + FIRE_WINDOW.post;
+function formatBmoEventCount(count, suffix) {
+  return `${count.toLocaleString('pt-BR')} ${count === 1 ? 'evento' : 'eventos'} ${suffix}`;
 }
 
-function buildFireIntervalsFromHistory() {
-  if (!state.data || !state.fireHistory?.entries?.length) return [];
+function getBmoTimezoneHours() {
+  const value = Number(els.bmoTimezone.value);
+  return Number.isFinite(value) ? value : BMO.DEFAULT_BREX_OFFSET_HOURS;
+}
+
+function computeBmoMarkers() {
+  const empty = { markers: [], outside: 0, today: 0 };
+  if (!state.data || !state.bmoHistory?.events?.length) return empty;
 
   const recordStart = parseEventDateTime(state.data.metadata);
-  if (!recordStart) return [];
+  if (!recordStart) return empty;
 
   const duration = state.data.duration || (state.data.data.time.at(-1) ?? 0);
-  const intervals = [];
-
-  state.fireHistory.entries.forEach((entry, index) => {
-    const sec = (entry.timestamp - recordStart) / 1000;
-    if (!Number.isFinite(sec)) return;
-
-    const start = Math.max(0, sec - FIRE_WINDOW.pre);
-    const end = Math.min(duration, sec + FIRE_WINDOW.post);
-    if (end <= start) return;
-
-    const i0 = Math.min(indexForTime(start), indexForTime(end));
-    const i1 = Math.max(indexForTime(start), indexForTime(end));
-    const stats = calculateStats(i0, i1);
-
-    intervals.push({
-      id: `fire-${index + 1}-${entry.timestamp.getTime()}`,
-      name: entry.name || `Disparo ${index + 1}`,
-      start,
-      end,
-      i0,
-      i1,
-      color: getIntervalColor(index),
-      stats,
-      source: 'drb',
-      rawTimestamp: entry.timestamp.toISOString()
-    });
-  });
-
-  return intervals;
+  const localEvents = BMO.toLocalEvents(state.bmoHistory.events, getBmoTimezoneHours());
+  const todayEvents = BMO.filterEventsForDay(localEvents, new Date());
+  const { markers, outside } = BMO.buildBmoMarkers(todayEvents, recordStart.getTime(), duration);
+  return { markers, outside, today: todayEvents.length };
 }
 
-function applyAutoFireIntervals() {
-  if (!state.data) return;
-
-  const autoIntervals = buildFireIntervalsFromHistory();
-  const manualIntervals = state.intervals.filter(interval => interval.source !== 'drb');
-  state.intervals = [...manualIntervals, ...autoIntervals];
-
-  if (autoIntervals.length) {
-    setActiveStats(autoIntervals[autoIntervals.length - 1].stats, autoIntervals[autoIntervals.length - 1].name);
-    showToast(`${autoIntervals.length} intervalo${autoIntervals.length > 1 ? 's' : ''} de DRB reconhecido${autoIntervals.length > 1 ? 's' : ''}.`);
-  } else if (!manualIntervals.length) {
-    setActiveStats(calculateFullStats(), 'Registro completo');
+function applyBmoMarkers() {
+  const result = computeBmoMarkers();
+  state.bmoMarkers = result.markers;
+  if (state.data) {
+    updateOverviewCards();
+    if (result.today && !result.markers.length) {
+      showToast(`${result.today} evento${result.today > 1 ? 's' : ''} BMO de hoje fora da janela deste registro.`);
+    }
   }
-
   refreshUI();
 }
 
@@ -917,7 +796,7 @@ function updateMetadata() {
     ['Duração', `${fmt(state.data.duration, 3)} s`],
     ['Amostras', state.data.data.time.length.toLocaleString('pt-BR')],
     ['Canais', 'Mic/MicL, Tran, Vert, Long'],
-    ['Historial', state.fireHistory?.entries?.length ? `${state.fireHistory.entries.length.toLocaleString('pt-BR')} eventos DRB` : 'Não carregado']
+    ['Histórico', state.bmoHistory ? formatBmoEventCount(state.bmoMarkers.length, 'BMO de hoje') : 'Não carregado']
   ];
 
   els.metadataList.innerHTML = rows.map(([key, value]) => `
@@ -947,7 +826,7 @@ function updateOverviewCards() {
   const time = getMetadataValue(metadata, 'EventTime') || '--';
   const serial = getMetadataValue(metadata, 'SerialNumber') || '--';
   const calibration = getMetadataValue(metadata, 'Calibration') || 'Calibração não informada';
-  const fireCount = state.fireHistory?.entries?.length || 0;
+  const fireCount = state.bmoMarkers?.length || 0;
 
   els.micPeak.textContent = local;
   els.micPeakDetails.textContent = `Cliente: ${cliente}`;
@@ -962,7 +841,7 @@ function updateOverviewCards() {
   els.longPeakDetails.textContent = `${state.data.data.time.length.toLocaleString('pt-BR')} amostras`;
 
   els.pvsPeak.textContent = `${fmt(state.data.duration, 3)} s`;
-  els.pvsPeakDetails.textContent = fireCount ? `${fireCount} eventos DRB` : 'Registro completo';
+  els.pvsPeakDetails.textContent = fireCount ? `${fireCount} eventos BMO` : 'Registro completo';
 }
 
 function setActiveStats(stats, label) {
@@ -1131,7 +1010,7 @@ function renderChartIntervalTags() {
 function refreshUI() {
   document.body.classList.toggle('has-record', Boolean(state.data));
   document.body.classList.toggle('has-intervals', state.intervals.length > 0);
-  els.clearHistoryBtn.hidden = !state.fireHistory;
+  els.clearHistoryBtn.hidden = !state.bmoHistory;
   updateIntervalHint();
   updateIntervalsList();
   updateIntervalSummaryTable();
@@ -1848,6 +1727,7 @@ function getViewConfig(series, peak) {
     viewStart,
     viewEnd,
     intervals: state.intervals,
+    bmoMarkers: state.bmoMarkers,
     series: series.filter(s => s.data),
     peak
   };
@@ -1872,7 +1752,7 @@ function drawChart(canvas, cfg) {
   }
 
   const time = state.data.data.time;
-  const { viewStart, viewEnd, intervals, series, yLabel, peak, metric } = cfg;
+  const { viewStart, viewEnd, intervals, bmoMarkers, series, yLabel, peak, metric } = cfg;
   const sr = state.data.sampleRate;
   const i0 = Math.max(0, Math.min(time.length - 1, Math.floor(viewStart * sr)));
   const i1 = Math.max(i0, Math.min(time.length - 1, Math.ceil(viewEnd * sr)));
@@ -1883,6 +1763,7 @@ function drawChart(canvas, cfg) {
 
   drawGrid(ctx, width, height, margin, plotW, plotH, viewStart, viewEnd, yMin, yMax, xScale, yScale, yLabel);
   drawIntervals(ctx, intervals, viewStart, viewEnd, xScale, margin, plotH, width);
+  drawBmoMarkers(ctx, bmoMarkers, viewStart, viewEnd, xScale, margin, plotH, width);
 
   ctx.save();
   ctx.beginPath();
@@ -1986,6 +1867,61 @@ function drawIntervals(ctx, intervals, viewStart, viewEnd, xScale, margin, plotH
       ctx.lineTo(x, margin.top + plotH);
       ctx.stroke();
     });
+    ctx.restore();
+  });
+}
+
+// Marcações de referência do histórico BMO: faixa hachurada cinza, bordas
+// pontilhadas e etiqueta com o id do evento. Diferente dos intervalos do
+// usuário (faixa colorida e tracejada), não entram em estatísticas nem no PDF.
+function drawBmoMarkers(ctx, markers, viewStart, viewEnd, xScale, margin, plotH, width) {
+  if (!markers?.length) return;
+  const plotRight = width - margin.right;
+  const tone = '#38424b';
+
+  markers.forEach((marker, index) => {
+    const a = Math.max(viewStart, marker.start);
+    const b = Math.min(viewEnd, marker.end);
+    if (b < viewStart || a > viewEnd) return;
+
+    const left = Math.max(margin.left, xScale(a));
+    const right = Math.min(plotRight, xScale(b));
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(margin.left, margin.top, plotRight - margin.left, plotH);
+    ctx.clip();
+
+    ctx.fillStyle = 'rgba(56, 66, 75, 0.10)';
+    if (right >= left) ctx.fillRect(left, margin.top, Math.max(right - left, 1.5), plotH);
+
+    ctx.strokeStyle = tone;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([1, 3]);
+    [marker.start, marker.end].forEach(sec => {
+      if (sec < viewStart || sec > viewEnd) return;
+      const x = xScale(sec);
+      ctx.beginPath();
+      ctx.moveTo(x, margin.top);
+      ctx.lineTo(x, margin.top + plotH);
+      ctx.stroke();
+    });
+    ctx.setLineDash([]);
+
+    ctx.font = '600 10px Inter, system-ui, sans-serif';
+    const padX = 5;
+    const boxH = 16;
+    const boxW = ctx.measureText(marker.label).width + padX * 2;
+    const labelX = Math.max(margin.left + 2, Math.min(left + 3, plotRight - boxW - 2));
+    const labelY = margin.top + 4 + (index % 3) * (boxH + 3);
+    roundRect(ctx, labelX, labelY, boxW, boxH, 4);
+    ctx.fillStyle = '#ffffff';
+    ctx.fill();
+    ctx.strokeStyle = tone;
+    ctx.stroke();
+    ctx.fillStyle = tone;
+    ctx.textBaseline = 'middle';
+    ctx.fillText(marker.label, labelX + padX, labelY + boxH / 2);
     ctx.restore();
   });
 }
@@ -2355,33 +2291,34 @@ async function loadTextAsCSV(text, fileName) {
   showToast('Sismograma importado com sucesso.');
   refreshUI();
 
-  if (state.fireHistory?.entries?.length) {
-    applyAutoFireIntervals();
-  }
+  applyBmoMarkers();
 }
 
-async function loadTextAsHistory(text, fileName) {
-  setStatus('Processando historial...');
+async function loadTextAsBmo(text, fileName) {
+  setStatus('Processando histórico BMO...');
 
   await new Promise(resolve => setTimeout(resolve, 20));
-  const parsed = parseDrbHistory(text, fileName);
+  const parsed = BMO.parseBmoXml(text, fileName);
 
-  state.fireHistory = parsed;
-  setStatus('Historial importado');
+  state.bmoHistory = parsed;
+  setStatus('Histórico BMO importado');
 
-  if (!parsed.entries.length) {
-    showToast('Historial carregado, mas nenhum evento DRB foi encontrado.');
-    refreshUI();
-    return;
+  const todayCount = BMO.filterEventsForDay(
+    BMO.toLocalEvents(parsed.events, getBmoTimezoneHours()),
+    new Date()
+  ).length;
+
+  if (!todayCount) {
+    showToast(`Nenhum evento do dia de hoje no BMO (${parsed.events.length} evento(s) no arquivo).`);
+  } else {
+    showToast(`${todayCount} evento${todayCount > 1 ? 's' : ''} BMO de hoje carregado${todayCount > 1 ? 's' : ''}.`);
   }
 
   if (state.data) {
-    applyAutoFireIntervals();
+    applyBmoMarkers();
   } else {
     refreshUI();
   }
-
-  showToast(`${parsed.entries.length} evento${parsed.entries.length > 1 ? 's' : ''} DRB carregado${parsed.entries.length > 1 ? 's' : ''}.`);
 }
 
 function readFile(file) {
@@ -2399,18 +2336,18 @@ function readFile(file) {
   reader.readAsText(file);
 }
 
-function readHistoryFile(file) {
+function readBmoFile(file) {
   if (!file) return;
   const reader = new FileReader();
   reader.onload = async event => {
     try {
-      await loadTextAsHistory(event.target.result, file.name);
+      await loadTextAsBmo(event.target.result, file.name);
     } catch (error) {
-      setStatus('Erro no historial');
+      setStatus('Erro no histórico');
       showToast(error.message);
     }
   };
-  reader.onerror = () => showToast('Não foi possível ler o historial selecionado.');
+  reader.onerror = () => showToast('Não foi possível ler o histórico selecionado.');
   reader.readAsText(file);
 }
 
@@ -2447,7 +2384,7 @@ function metadataReportRows() {
     ['Duração do registro', `${fmt(state.data.duration, 3)} s`],
     ['Amostras processadas', state.data.data.time.length.toLocaleString('pt-BR')],
     ['Canais analisados', 'Mic/MicL, Tran, Vert, Long'],
-    ['Histórico DRB', state.fireHistory?.entries?.length ? `${state.fireHistory.entries.length.toLocaleString('pt-BR')} eventos` : 'Não carregado']
+    ['Histórico BMO', state.bmoHistory ? formatBmoEventCount(state.bmoMarkers.length, 'de hoje') : 'Não carregado']
   ];
 }
 
@@ -2517,7 +2454,7 @@ function getReportOverview(rows) {
     distanceLabel: Number.isFinite(distance) ? `${fmt(distance, 1)} m` : 'Não identificada',
     intervalsLabel: rows.length.toLocaleString('pt-BR'),
     sampleCountLabel: state.data?.data?.time?.length.toLocaleString('pt-BR') || '--',
-    drbLabel: state.fireHistory?.entries?.length ? state.fireHistory.entries.length.toLocaleString('pt-BR') : '0',
+    bmoLabel: state.bmoHistory ? state.bmoMarkers.length.toLocaleString('pt-BR') : '0',
     highestPressureInterval,
     highestPVSInterval,
     highestPressureDb,
@@ -2650,8 +2587,8 @@ function buildLegacyReportHTML() {
               <strong>${escapeHtml(overview.sampleCountLabel)}</strong>
             </div>
             <div>
-              <span>Eventos DRB</span>
-              <strong>${escapeHtml(overview.drbLabel)}</strong>
+              <span>Eventos BMO</span>
+              <strong>${escapeHtml(overview.bmoLabel)}</strong>
             </div>
             <div>
               <span>Equipamento</span>
@@ -3053,24 +2990,18 @@ async function exportReportPDF() {
 }
 
 els.fileInput.addEventListener('change', event => readFile(event.target.files[0]));
-els.drbFile.addEventListener('change', event => readHistoryFile(event.target.files[0]));
+els.bmoFile.addEventListener('change', event => readBmoFile(event.target.files[0]));
 els.applyIntervalBtn.addEventListener('click', addInterval);
 els.clearIntervalBtn.addEventListener('click', () => clearIntervalFields(true));
 els.clearAllIntervalsBtn.addEventListener('click', clearAllIntervals);
 els.clearHistoryBtn.addEventListener('click', () => {
-  state.fireHistory = null;
+  state.bmoHistory = null;
+  state.bmoMarkers = [];
   clearChartSelection(false);
-  if (state.data) {
-    state.intervals = state.intervals.filter(interval => interval.source !== 'drb');
-    state.activeStats = state.intervals.length ? state.intervals[state.intervals.length - 1].stats : calculateFullStats();
-    state.activeLabel = state.intervals.length ? state.intervals[state.intervals.length - 1].name : 'Registro completo';
-    updateOverviewCards();
-    refreshUI();
-  } else {
-    refreshUI();
-  }
-  setStatus('Historial removido');
-  showToast('Historial DRB removido.');
+  if (state.data) updateOverviewCards();
+  refreshUI();
+  setStatus('Histórico BMO removido');
+  showToast('Histórico BMO removido.');
 });
 els.waveformZoomInBtn.addEventListener('click', () => {
   if (!state.data) return;
@@ -3117,23 +3048,23 @@ els.dropzone.addEventListener('drop', event => {
   readFile(file);
 });
 
-els.drbDropzone.addEventListener('dragenter', event => {
+els.bmoDropzone.addEventListener('dragenter', event => {
   event.preventDefault();
-  els.drbDropzone.classList.add('dragging');
+  els.bmoDropzone.classList.add('dragging');
 });
-els.drbDropzone.addEventListener('dragover', event => {
+els.bmoDropzone.addEventListener('dragover', event => {
   event.preventDefault();
-  els.drbDropzone.classList.add('dragging');
+  els.bmoDropzone.classList.add('dragging');
 });
-els.drbDropzone.addEventListener('dragleave', event => {
+els.bmoDropzone.addEventListener('dragleave', event => {
   event.preventDefault();
-  els.drbDropzone.classList.remove('dragging');
+  els.bmoDropzone.classList.remove('dragging');
 });
-els.drbDropzone.addEventListener('drop', event => {
+els.bmoDropzone.addEventListener('drop', event => {
   event.preventDefault();
-  els.drbDropzone.classList.remove('dragging');
+  els.bmoDropzone.classList.remove('dragging');
   const file = event.dataTransfer.files?.[0];
-  readHistoryFile(file);
+  readBmoFile(file);
 });
 
 els.loadSampleBtn.addEventListener('click', async () => {
@@ -3166,3 +3097,17 @@ bindInteractiveWaveformCharts();
 updateIntervalSummaryTable();
 render();
 updateIntervalHint();
+
+(function populateBmoTimezone() {
+  for (let hours = -12; hours <= 14; hours++) {
+    const option = document.createElement('option');
+    option.value = String(hours);
+    option.textContent = `${hours > 0 ? '+' : ''}${hours} h`;
+    if (hours === BMO.DEFAULT_BREX_OFFSET_HOURS) option.selected = true;
+    els.bmoTimezone.appendChild(option);
+  }
+})();
+
+els.bmoTimezone.addEventListener('change', () => {
+  if (state.bmoHistory) applyBmoMarkers();
+});
