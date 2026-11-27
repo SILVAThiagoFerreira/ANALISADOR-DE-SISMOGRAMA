@@ -254,7 +254,10 @@ function parseTimeInput(raw) {
   const value = String(raw || '').trim();
   if (!value) return null;
 
-  const normalized = value.replace(',', '.');
+  // Formato pt-BR usado pelo próprio gráfico: "1.564,202" = 1564,202 s.
+  const normalized = value.includes(',')
+    ? value.replace(/[.]/g, '').replace(',', '.')
+    : value;
   if (normalized.includes(':')) {
     const parts = normalized.split(':').map(Number);
     if (parts.some(n => !Number.isFinite(n))) return NaN;
@@ -767,7 +770,8 @@ function updateChartSelectionHover(time) {
 function completeChartSelection(time) {
   if (!state.chartSelection.active) return;
   els.endTime.value = formatSelectionTime(time);
-  addInterval();
+  // Se o intervalo for inválido, descarta a seleção para o gráfico voltar a responder.
+  if (addInterval() === false) clearChartSelection(true);
 }
 
 function getWaveformMetricLabel(metric) {
@@ -1045,6 +1049,7 @@ function addInterval() {
     showToast(`Intervalo "${interval.name}" adicionado.`);
   } catch (error) {
     showToast(error.message);
+    return false;
   }
 }
 
