@@ -65,7 +65,13 @@ O PDF é organizado em três páginas objetivas:
 Em **Histórico BMO opcional** é possível carregar o arquivo `.brex` (XML do
 relatório de disparo BMO; também aceita `.brx`).
 
-- Somente os eventos do **dia de hoje** são usados.
+- É possível selecionar **um ou mais** arquivos de uma vez (ou carregar em
+  sequência); os eventos são somados e disparos repetidos são descartados.
+- Um evento só é desenhado se cair na **janela de tempo do registro carregado**
+  (data e hora do sismograma + duração). A data de hoje do computador não é
+  usada. Eventos de outros dias ou fora da janela são contados e informados
+  no aviso, mas não aparecem no gráfico. Sem sismograma carregado, os eventos
+  ficam guardados até o registro ser importado.
 - **Fuso do brex** (padrão `+3 h`): horário local = horário do brex − fuso.
   Exemplo: disparo às 15:22 no brex com +3 h aparece às 12:22 no registro local.
   A opção pode ser alterada no próprio painel; o gráfico é atualizado na hora.

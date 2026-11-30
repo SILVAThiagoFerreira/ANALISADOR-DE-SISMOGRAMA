@@ -70,24 +70,27 @@ test('fuso selecionado muda a conversão (0 = sem ajuste)', () => {
   assert.equal(new Date(local.localStart).getHours(), 15);
 });
 
-test('filtra somente os eventos do dia informado (hoje)', () => {
+test('a janela do registro decide, não o dia atual do computador', () => {
+  // Registro de 19/11 11:56:02 com 1731 s; brex 15:22 (+3 h) = 12:22 local, dentro da janela.
+  // O resultado não pode depender de "hoje": o mesmo evento aparece com qualquer data de sistema.
   const xml = brexXml({
     events: [
-      { name: 'ONTEM', date: '2026/11/26', start: '15:00:00', end: '15:00:04' },
-      { name: 'HOJE', date: '2026/11/27', start: '15:22:01', end: '15:22:05' }
+      { name: 'REGISTRO', date: '2026/11/19', start: '15:22:01', end: '15:22:05' },
+      { name: 'OUTRO_DIA', date: '2026/11/13', start: '15:01:09', end: '15:01:20' }
     ]
   });
   const local = BMO.toLocalEvents(BMO.parseBmoXml(xml).events, 3);
-  const today = BMO.filterEventsForDay(local, new Date(2026, 10, 27, 9, 0, 0));
-  assert.deepEqual(today.map(e => e.name), ['HOJE']);
+  const recordStart = new Date(2026, 10, 19, 11, 56, 2).getTime();
+  const { markers, outside } = BMO.buildBmoMarkers(local, recordStart, 1731);
+  assert.deepEqual(markers.map(m => m.name), ['REGISTRO']);
+  assert.equal(outside, 1);
 });
 
-test('evento que cruza meia-noite pelo fuso cai no dia local correto', () => {
-  // brex 02:00 com fuso +3 → 23:00 do dia anterior (local)
-  const xml = brexXml({ events: [{ name: 'MADRUGADA', date: '2026/11/27', start: '02:00:00', end: '02:00:04' }] });
-  const local = BMO.toLocalEvents(BMO.parseBmoXml(xml).events, 3);
-  assert.equal(BMO.filterEventsForDay(local, new Date(2026, 10, 27)).length, 0);
-  assert.equal(BMO.filterEventsForDay(local, new Date(2026, 10, 26)).length, 1);
+test('mergeEvents soma brex diferentes e não repete o mesmo disparo', () => {
+  const a = BMO.parseBmoXml(brexXml({ events: [{ name: 'A', bpex: '1', date: '2026/11/19', start: '15:00:00', end: '15:00:04' }] })).events;
+  const b = BMO.parseBmoXml(brexXml({ events: [{ name: 'B', bpex: '2', date: '2026/11/13', start: '15:01:09', end: '15:01:20' }] })).events;
+  const merged = BMO.mergeEvents(a, b, a);
+  assert.deepEqual(merged.map(e => e.name), ['A', 'B']);
 });
 
 test('marcação fica na posição do registro e recebe o id do evento', () => {

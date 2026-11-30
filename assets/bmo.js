@@ -5,6 +5,8 @@
  * brex para o horário local usando o fuso informado e monta as marcações
  * de referência que são desenhadas nos gráficos. Essas marcações são apenas
  * balizas visuais: não entram em estatísticas, lista de intervalos nem PDF.
+ * Quais eventos aparecem é decidido pela janela de tempo do registro carregado
+ * (data e hora), e não pelo dia atual do computador.
  */
 (function (root) {
   'use strict';
@@ -110,21 +112,31 @@
     }));
   }
 
-  function sameLocalDay(ms, day) {
-    const d = new Date(ms);
-    return d.getFullYear() === day.getFullYear()
-      && d.getMonth() === day.getMonth()
-      && d.getDate() === day.getDate();
+  /** Identifica um disparo para não repetir o mesmo evento ao somar arquivos. */
+  function eventKey(event) {
+    return [event.bpexId || '', event.id, event.firingDate, event.firingStart, event.firingEnd].join('|');
   }
 
-  /** Mantém somente os eventos cujo início local cai no dia informado. */
-  function filterEventsForDay(localEvents, day) {
-    return localEvents.filter(event => sameLocalDay(event.localStart, day));
+  /**
+   * Soma eventos de um ou mais brex, mantendo a ordem de chegada e
+   * descartando repetições do mesmo disparo (mesmo BPEX_ID e horário).
+   */
+  function mergeEvents(...eventLists) {
+    const seen = new Set();
+    const merged = [];
+    eventLists.flat().forEach(event => {
+      const key = eventKey(event);
+      if (seen.has(key)) return;
+      seen.add(key);
+      merged.push(event);
+    });
+    return merged;
   }
 
   /**
    * Monta as marcações de referência em segundos a partir do início do registro.
-   * Eventos fora da janela do sismograma são contados em `outside`, não desenhados.
+   * A janela do próprio registro (data e hora) decide quais eventos são desenhados.
+   * Eventos fora dessa janela são contados em `outside`, não desenhados.
    */
   function buildBmoMarkers(localEvents, recordStartMs, durationSec) {
     const markers = [];
@@ -157,7 +169,7 @@
     DEFAULT_BREX_OFFSET_HOURS,
     parseBmoXml,
     toLocalEvents,
-    filterEventsForDay,
+    mergeEvents,
     buildBmoMarkers
   };
 

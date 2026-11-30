@@ -414,30 +414,32 @@ function getBmoTimezoneHours() {
   return Number.isFinite(value) ? value : BMO.DEFAULT_BREX_OFFSET_HOURS;
 }
 
+/**
+ * Posiciona os eventos BMO na janela de tempo do registro carregado.
+ * Sem sismograma carregado não há janela: as marcações ficam vazias e
+ * `total` informa quantos eventos o(s) brex contém.
+ */
 function computeBmoMarkers() {
-  const empty = { markers: [], outside: 0, today: 0 };
-  if (!state.data || !state.bmoHistory?.events?.length) return empty;
+  const total = state.bmoHistory?.events?.length || 0;
+  const empty = { markers: [], outside: 0, total, recordStart: null };
+  if (!state.data || !total) return empty;
 
   const recordStart = parseEventDateTime(state.data.metadata);
-  if (!recordStart) return empty;
+  if (!recordStart) return { ...empty, error: 'Data e hora do registro não identificadas; marcações BMO não posicionadas.' };
 
   const duration = state.data.duration || (state.data.data.time.at(-1) ?? 0);
   const localEvents = BMO.toLocalEvents(state.bmoHistory.events, getBmoTimezoneHours());
-  const todayEvents = BMO.filterEventsForDay(localEvents, new Date());
-  const { markers, outside } = BMO.buildBmoMarkers(todayEvents, recordStart.getTime(), duration);
-  return { markers, outside, today: todayEvents.length };
+  const { markers, outside } = BMO.buildBmoMarkers(localEvents, recordStart.getTime(), duration);
+  return { markers, outside, total, recordStart };
 }
 
 function applyBmoMarkers() {
   const result = computeBmoMarkers();
   state.bmoMarkers = result.markers;
-  if (state.data) {
-    updateOverviewCards();
-    if (result.today && !result.markers.length) {
-      showToast(`${result.today} evento${result.today > 1 ? 's' : ''} BMO de hoje fora da janela deste registro.`);
-    }
-  }
+  if (result.error) showToast(result.error);
+  if (state.data) updateOverviewCards();
   refreshUI();
+  return result;
 }
 
 function indexForTime(sec) {
@@ -800,7 +802,7 @@ function updateMetadata() {
     ['Duração', `${fmt(state.data.duration, 3)} s`],
     ['Amostras', state.data.data.time.length.toLocaleString('pt-BR')],
     ['Canais', 'Mic/MicL, Tran, Vert, Long'],
-    ['Histórico', state.bmoHistory ? formatBmoEventCount(state.bmoMarkers.length, 'BMO de hoje') : 'Não carregado']
+    ['Histórico', state.bmoHistory ? formatBmoEventCount(state.bmoMarkers.length, 'BMO no registro') : 'Não carregado']
   ];
 
   els.metadataList.innerHTML = rows.map(([key, value]) => `
@@ -2299,30 +2301,32 @@ async function loadTextAsCSV(text, fileName) {
   applyBmoMarkers();
 }
 
-async function loadTextAsBmo(text, fileName) {
+/**
+ * Lê um ou mais brex e soma os eventos ao histórico atual (sem repetir disparos).
+ * Qualquer arquivo inválido interrompe a carga com a mensagem do parser.
+ */
+async function loadBmoFiles(entries) {
   setStatus('Processando histórico BMO...');
 
   await new Promise(resolve => setTimeout(resolve, 20));
-  const parsed = BMO.parseBmoXml(text, fileName);
+  const parsed = entries.map(({ text, name }) => BMO.parseBmoXml(text, name));
 
-  state.bmoHistory = parsed;
+  const previous = state.bmoHistory;
+  const events = BMO.mergeEvents(previous?.events || [], ...parsed.map(p => p.events));
+  const fileNames = [...(previous?.fileNames || []), ...parsed.map(p => p.fileName)];
+  state.bmoHistory = { fileNames, events };
   setStatus('Histórico BMO importado');
 
-  const todayCount = BMO.filterEventsForDay(
-    BMO.toLocalEvents(parsed.events, getBmoTimezoneHours()),
-    new Date()
-  ).length;
-
-  if (!todayCount) {
-    showToast(`Nenhum evento do dia de hoje no BMO (${parsed.events.length} evento(s) no arquivo).`);
+  const result = applyBmoMarkers();
+  if (!state.data) {
+    showToast(`Histórico BMO carregado: ${events.length} evento(s). Carregue o sismograma para posicionar as marcações.`);
+  } else if (result.error) {
+    setStatus('Erro no histórico');
   } else {
-    showToast(`${todayCount} evento${todayCount > 1 ? 's' : ''} BMO de hoje carregado${todayCount > 1 ? 's' : ''}.`);
-  }
-
-  if (state.data) {
-    applyBmoMarkers();
-  } else {
-    refreshUI();
+    const windowLabel = result.recordStart
+      ? `${result.recordStart.toLocaleDateString('pt-BR')} ${result.recordStart.toLocaleTimeString('pt-BR')}`
+      : 'deste registro';
+    showToast(`${result.markers.length} de ${result.total} evento(s) BMO na janela do registro (${windowLabel}).`);
   }
 }
 
@@ -2341,19 +2345,25 @@ function readFile(file) {
   reader.readAsText(file);
 }
 
-function readBmoFile(file) {
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = async event => {
-    try {
-      await loadTextAsBmo(event.target.result, file.name);
-    } catch (error) {
-      setStatus('Erro no histórico');
-      showToast(error.message);
-    }
-  };
-  reader.onerror = () => showToast('Não foi possível ler o histórico selecionado.');
-  reader.readAsText(file);
+function readTextFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = event => resolve({ text: event.target.result, name: file.name });
+    reader.onerror = () => reject(new Error(`Não foi possível ler o histórico ${file.name}.`));
+    reader.readAsText(file);
+  });
+}
+
+async function readBmoFiles(fileList) {
+  const files = Array.from(fileList || []);
+  if (!files.length) return;
+  try {
+    const entries = await Promise.all(files.map(readTextFile));
+    await loadBmoFiles(entries);
+  } catch (error) {
+    setStatus('Erro no histórico');
+    showToast(error.message);
+  }
 }
 
 function reportRows() {
@@ -2389,7 +2399,7 @@ function metadataReportRows() {
     ['Duração do registro', `${fmt(state.data.duration, 3)} s`],
     ['Amostras processadas', state.data.data.time.length.toLocaleString('pt-BR')],
     ['Canais analisados', 'Mic/MicL, Tran, Vert, Long'],
-    ['Histórico BMO', state.bmoHistory ? formatBmoEventCount(state.bmoMarkers.length, 'de hoje') : 'Não carregado']
+    ['Histórico BMO', state.bmoHistory ? formatBmoEventCount(state.bmoMarkers.length, 'no registro') : 'Não carregado']
   ];
 }
 
@@ -2995,7 +3005,10 @@ async function exportReportPDF() {
 }
 
 els.fileInput.addEventListener('change', event => readFile(event.target.files[0]));
-els.bmoFile.addEventListener('change', event => readBmoFile(event.target.files[0]));
+els.bmoFile.addEventListener('change', event => {
+  readBmoFiles(event.target.files);
+  event.target.value = '';
+});
 els.applyIntervalBtn.addEventListener('click', addInterval);
 els.clearIntervalBtn.addEventListener('click', () => clearIntervalFields(true));
 els.clearAllIntervalsBtn.addEventListener('click', clearAllIntervals);
@@ -3068,8 +3081,7 @@ els.bmoDropzone.addEventListener('dragleave', event => {
 els.bmoDropzone.addEventListener('drop', event => {
   event.preventDefault();
   els.bmoDropzone.classList.remove('dragging');
-  const file = event.dataTransfer.files?.[0];
-  readBmoFile(file);
+  readBmoFiles(event.dataTransfer.files);
 });
 
 els.loadSampleBtn.addEventListener('click', async () => {
